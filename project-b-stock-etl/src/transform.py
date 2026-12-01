@@ -23,7 +23,7 @@ def transform_prices(df: pd.DataFrame) -> pd.DataFrame:
     for col in numeric_cols:
         out[col] = pd.to_numeric(out[col], errors="raise")
 
-    # Ensure chronological order for downstream time-series operations
-    out = out.sort_values("date").reset_index(drop=True)
+    # Preserve provider order for duplicate dates so the first observation wins.
+    out = out.sort_values("date", kind="stable").reset_index(drop=True)
 
     return out

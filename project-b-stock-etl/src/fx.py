@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 from typing import Optional, Tuple
 
 
@@ -78,9 +79,23 @@ def fetch_fx_rate(base: str = "USD", quote: str = "THB") -> FxRate:
 
 def upsert_fx_rate(db_path: str, fx: FxRate) -> None:
     """Upsert a single FX rate into SQLite (idempotent by PK)."""
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db_path)
     try:
         cur = con.cursor()
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS fx_rates (
+                rate_date TEXT NOT NULL,
+                base TEXT NOT NULL,
+                quote TEXT NOT NULL,
+                rate REAL NOT NULL,
+                source TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                PRIMARY KEY (rate_date, base, quote)
+            )
+            """
+        )
         cur.execute(
             """
             INSERT INTO fx_rates (rate_date, base, quote, rate, source, fetched_at)
@@ -102,9 +117,15 @@ def get_latest_fx_rate(
     db_path: str, base: str = "USD", quote: str = "THB"
 ) -> Optional[Tuple[str, float]]:
     """Return (rate_date, rate) for the latest stored FX rate, or None."""
+    if not Path(db_path).is_file():
+        return None
     con = sqlite3.connect(db_path)
     try:
         cur = con.cursor()
+        if cur.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='fx_rates'"
+        ).fetchone() is None:
+            return None
         cur.execute(
             """
             SELECT rate_date, rate

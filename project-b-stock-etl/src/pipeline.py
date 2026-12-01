@@ -2,7 +2,7 @@ import logging
 import sys
 import time
 from src.config import STOCK_SYMBOLS
-from src.load import save_dataframe_csv, save_dataframe_sqlite
+from src.load import persist_prices
 from src.extract import fetch_daily_prices
 from src.transform import transform_prices
 
@@ -23,12 +23,13 @@ def run_pipeline(symbols: list[str]) -> None:
             try:
                 df = fetch_daily_prices(symbol)
                 df = transform_prices(df)
-                save_dataframe_csv(df, symbol)
-                save_dataframe_sqlite(df, symbol)
-                logger.info(f"Fetched {len(df)} rows for {symbol}")
-                logger.info("Saved processed data for %s (CSV + SQLite)", symbol)
+                result = persist_prices(df, symbol)
+                logger.info("%s: inserted=%s replayed=%s conflicts=%s",
+                            symbol, result.inserted, result.replayed, result.conflicts)
+                if result.conflicts:
+                    logger.warning("%s: source changes retained in price_discrepancies", symbol)
 
-                preview = df.tail(10).reset_index(drop=True)
+                preview = result.prices.tail(10).reset_index(drop=True)
                 preview.index = preview.index + 1
                 logger.info("\n%s", preview)
 
