@@ -29,7 +29,7 @@ DB_PATH = Path("data") / "market_data.db"
 REPORTS_DIR = Path("data") / "reports"
 
 
-def main() -> None:
+def main() -> int:
     """Run the daily job: stocks ETL + FX fetch, generate MD/PDF reports, email attachments."""
     load_dotenv()
     logger.info("Starting run_daily")
@@ -37,17 +37,18 @@ def main() -> None:
     symbols = STOCK_SYMBOLS
     logger.info("Symbols configured: %s", symbols)
 
-    etl_ok = False
+    price_run = None
 
     # 1) Run ETL
     try:
         logger.info("Running ETL for symbols: %s", symbols)
-        run_pipeline(symbols)
-        logger.info("ETL completed.")
-        etl_ok = True
-    except Exception:
-        # Still attempt to email a summary (which will include warnings).
-        logger.exception("ETL failed.")
+        price_run = run_pipeline(symbols)
+    except Exception as error:
+        logger.error("Price batch stopped (%s)", type(error).__name__)
+    etl_ok = price_run is not None and price_run.complete
+    completed = price_run.completed_symbols if price_run else []
+    if etl_ok:
+        logger.info("All price symbols completed.")
 
     # 1b) Fetch + store FX rate (2nd data source)
     try:
@@ -61,9 +62,19 @@ def main() -> None:
         logger.exception("FX fetch/store failed.")
 
     # 2) Build summary + attachments
-    summary = build_summary(symbols)
+    if price_run:
+        remaining = [item.symbol for item in price_run.symbols if item.status != "completed"]
+        run_notes = (f"Price run ID: {price_run.run_id}",)
+        if remaining:
+            run_notes += (f"Unfinished price symbols: {', '.join(remaining)}",)
+    else:
+        run_notes = ("Price batch stopped before a run summary was available.",)
+    # Attach only CSVs from symbols that completed in this invocation's price batch.
+    summary = build_summary(completed, run_notes=run_notes)
     body = format_email(summary)
     subject = f"Stock ETL Report — {date.today().isoformat()}"
+    if not etl_ok:
+        subject += " [INCOMPLETE]"
 
     # 2b) Generate markdown daily report
     report_path: Optional[str] = None
@@ -103,7 +114,8 @@ def main() -> None:
         logger.info("Email queued via SendGrid.")
     except Exception:
         logger.exception("Failed to send email via SendGrid.")
+    return int(not etl_ok)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

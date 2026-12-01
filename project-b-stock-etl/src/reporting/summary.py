@@ -40,10 +40,12 @@ def build_summary(
     symbols: List[str],
     processed_dir: str = "data/processed",
     db_path: str = "data/market_data.db",
+    *,
+    run_notes: tuple[str, ...] = (),
 ) -> RunSummary:
     """Build a RunSummary including attachments and basic DB sanity info."""
     run_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    notes: List[str] = []
+    notes = list(run_notes)
 
     processed_csv_files: List[str] = []
     if not os.path.isdir(processed_dir):

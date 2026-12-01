@@ -8,11 +8,14 @@ Use Python 3.11 or later in a virtual environment. The demo only needs pandas an
 
 ```bash
 python -m pip install -r requirements-demo.txt
+python -m src.jobs.checkpoint_demo
 python -m src.jobs.replay_demo
 python -m unittest discover -v
 ```
 
-The demo stops after the first symbol commits, retries the batch, and verifies four price rows and one FX row. It then replays a revised close of **104.00** twice. Both the ledger and CSV retain **105.00**, with one entry in the discrepancy journal. Finally it prints the generated market report.
+The checkpoint demo exits after the second symbol starts. A separate process resumes the same batch, fetches only the unfinished symbol, and verifies four price rows.
+
+The replay demo compares an identical retry with a provider correction. It submits a revised close of **104.00** twice. Both the ledger and CSV retain **105.00**, with one entry in the discrepancy journal. It then prints the generated market report.
 
 ## How recovery works
 
@@ -26,6 +29,17 @@ The demo stops after the first symbol commits, retries the batch, and verifies f
 
 [Price loading](src/load.py) takes a SQLite write transaction before comparing existing and incoming rows so concurrent writers use the same reference value. It publishes CSVs through a temporary file on the same filesystem. SQLite and CSV are separate writes, so a retry is the recovery mechanism between them. Older databases with duplicate dates retain the earliest stored row and audit differing alternatives.
 
+## Inspect or resume a price run
+
+[The batch runner](src/batch.py) stores the ordered symbol list and each symbol's most recent status, attempt count, and error type in SQLite. It marks a symbol complete after both the price write and CSV export succeed. If the process exits before that marker, the next attempt replays safely. A database lock keeps concurrent batches from racing on the same export paths.
+
+```bash
+python -m src.pipeline --run-id morning-batch --status
+python -m src.pipeline --run-id morning-batch
+```
+
+Use the ID printed by your original run and the same configured symbol order to resume it. The status command reads the checkpoint without contacting a provider. A symbol left in `running` shows that its last attempt started and never recorded a result. Stock ingestion exits nonzero if any symbol remains unfinished.
+
 FX uses an upsert keyed by date and currency pair. It can refresh independently of the stock-price policy. The [tests](tests/test_load.py) cover replay, conflicting corrections, concurrent writers, rollback, the older schema, CSV recovery, and first-time FX setup.
 
 ## Run against live providers
@@ -36,7 +50,7 @@ cp .env.example .env
 python -m src.jobs.run_daily
 ```
 
-Fill in the Alpha Vantage and SendGrid settings from [the example](.env.example). The daily job loads stock prices, pulls FX from Frankfurter, generates Markdown and PDF reports, and attempts email delivery. Use `python -m src.pipeline` to run stock ingestion on its own. The [shell wrapper](scripts/run_daily.sh) can be run by macOS launchd after creating a `.venv` in this project directory.
+Fill in the Alpha Vantage and SendGrid settings from [the example](.env.example). The daily job loads stock prices, pulls FX from Frankfurter, generates Markdown and PDF reports after the price batch finishes, and attempts email delivery. On a partial price run it marks the summary incomplete, attaches only the CSVs from completed symbols, and exits nonzero. Use `python -m src.pipeline` to resume price ingestion on its own. The [shell wrapper](scripts/run_daily.sh) can be run by macOS launchd after creating a `.venv` in this project directory.
 
 The database is `data/market_data.db`. [SQL examples](sql/) show row counts, latest prices, and daily returns. For example:
 
