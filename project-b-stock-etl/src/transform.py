@@ -1,29 +1,23 @@
+"""Normalize provider types and preserve ordering for daily price rows."""
+
 import pandas as pd
+
+from src.quality import PRICE_COLUMNS, DataQualityError, parse_price_dates, require_price_columns
 
 
 def transform_prices(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Canonical structural transformations for raw daily price data.
-
-    Responsibilities:
-    - Parse 'date' into datetime
-    - Enforce numeric dtypes for OHLCV
-    - Sort by date ascending (time-series correctness)
-    - Return a clean DataFrame (no persistence, no reporting)
-    """
     if df.empty:
         return df.copy()
 
+    require_price_columns(df)
     out = df.copy()
-
-    # Normalize types
-    out["date"] = pd.to_datetime(out["date"], errors="raise")
-
-    numeric_cols = ["open", "high", "low", "close", "volume"]
-    for col in numeric_cols:
-        out[col] = pd.to_numeric(out[col], errors="raise")
+    out["date"] = parse_price_dates(out["date"])
+    for column in PRICE_COLUMNS[1:]:
+        try:
+            out[column] = pd.to_numeric(out[column], errors="raise")
+        except (TypeError, ValueError) as error:
+            code = "invalid_volume" if column == "volume" else "invalid_ohlc"
+            raise DataQualityError(code, f"{column} must be numeric") from error
 
     # Preserve provider order for duplicate dates so the first observation wins.
-    out = out.sort_values("date", kind="stable").reset_index(drop=True)
-
-    return out
+    return out.sort_values("date", kind="stable").reset_index(drop=True)

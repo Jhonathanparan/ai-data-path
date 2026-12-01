@@ -2,9 +2,7 @@
 
 from contextlib import closing
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
 import json
-import math
 from pathlib import Path
 import re
 import sqlite3
@@ -12,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-PRICE_COLUMNS = ["date", "open", "high", "low", "close", "volume"]
+from src.quality import PRICE_COLUMNS, price_rows
 
 
 @dataclass(frozen=True)
@@ -40,26 +38,6 @@ def save_dataframe_csv(df: pd.DataFrame, symbol: str, base_dir: str = "data") ->
         staged = Path(staging) / target.name
         df.to_csv(staged, index=False)
         staged.replace(target)
-
-
-def price_rows(df: pd.DataFrame) -> list[tuple]:
-    dates = pd.to_datetime(df["date"], errors="raise")
-    if dates.isna().any():
-        raise ValueError("price dates must be present")
-    rows = []
-    for date, values in zip(dates.dt.strftime("%Y-%m-%d"),
-                            df[PRICE_COLUMNS[1:]].itertuples(index=False, name=None)):
-        prices = tuple(map(float, values[:4]))
-        if any(not math.isfinite(price) for price in prices):
-            raise ValueError(f"{date}: OHLC prices must be finite")
-        try:
-            volume = Decimal(str(values[4]))
-        except InvalidOperation as error:
-            raise ValueError(f"{date}: invalid share volume") from error
-        if not volume.is_finite() or not 0 <= volume <= 2**63 - 1 or volume != volume.to_integral_value():
-            raise ValueError(f"{date}: share volume must be a nonnegative whole number")
-        rows.append((date, *prices, int(volume)))
-    return rows
 
 
 def record_discrepancy(

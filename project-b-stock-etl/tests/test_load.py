@@ -12,6 +12,7 @@ import pandas as pd
 
 from src.fx import FxRate, get_latest_fx_rate, upsert_fx_rate
 from src.load import PRICE_COLUMNS, persist_prices, save_dataframe_sqlite
+from src.quality import DataQualityError
 
 
 def price(date: str = "2025-01-03", close: float = 105, volume: int = 1200) -> tuple:
@@ -117,6 +118,22 @@ class PriceLoadTests(unittest.TestCase):
                     save_dataframe_sqlite(batch(row), "DEMO", str(self.db))
                 self.assertFalse(self.db.exists())
 
+    def test_price_contract_rejects_bad_schema_timestamps_and_high_low_values(self):
+        cases = [
+            (batch(price()).drop(columns="volume"), "price_schema"),
+            (batch(price(date="2025-01-03 10:00")), "invalid_price_date"),
+            (batch(price(date=123)), "invalid_price_date"),
+            (batch(price(close=107)), "inconsistent_ohlc"),
+            (batch(price(close=0)), "invalid_ohlc"),
+            (batch(price()).assign(high=99), "inconsistent_ohlc"),
+        ]
+        for frame, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaises(DataQualityError) as raised:
+                    save_dataframe_sqlite(frame, "DEMO", str(self.db))
+                self.assertEqual(raised.exception.code, expected)
+                self.assertFalse(self.db.exists())
+
     def test_reporting_handles_absent_fx_and_first_fx_write(self):
         self.assertIsNone(get_latest_fx_rate(str(self.db)))
         self.assertFalse(self.db.exists())
@@ -127,6 +144,17 @@ class PriceLoadTests(unittest.TestCase):
         upsert_fx_rate(str(self.db), fx)
         self.assertEqual(get_latest_fx_rate(str(self.db)), ("2025-01-03", 34.5))
         self.assertEqual(self.query("SELECT COUNT(*) FROM fx_rates"), [(1,)])
+
+    def test_invalid_fx_cannot_overwrite_previous_rate(self):
+        fx = FxRate("2025-01-03", "USD", "THB", 34.5, "fixture", "2025-01-03T00:00:00Z")
+        upsert_fx_rate(str(self.db), fx)
+        for rate in (-1, 0, float("nan"), float("inf")):
+            with self.subTest(rate=rate):
+                invalid = FxRate(fx.rate_date, fx.base, fx.quote, rate, fx.source, fx.fetched_at)
+                with self.assertRaises(DataQualityError) as raised:
+                    upsert_fx_rate(str(self.db), invalid)
+                self.assertEqual(raised.exception.code, "invalid_fx")
+        self.assertEqual(get_latest_fx_rate(str(self.db)), ("2025-01-03", 34.5))
 
 
 if __name__ == "__main__":

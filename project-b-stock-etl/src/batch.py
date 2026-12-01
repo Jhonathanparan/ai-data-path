@@ -11,6 +11,7 @@ import sqlite3
 import pandas as pd
 
 from src.load import LoadResult, persist_prices, validate_symbol
+from src.quality import DataQualityError
 from src.transform import transform_prices
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ class SymbolState:
     conflicts: int
     error_type: str | None
     updated_at: str
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,9 +65,13 @@ def prepare_run(connection: sqlite3.Connection, run_id: str, symbols: list[str])
                 conflicts INTEGER NOT NULL DEFAULT 0,
                 error_type TEXT,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                error_code TEXT,
                 PRIMARY KEY(run_id, symbol)
             );
         """)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(etl_symbols)")}
+        if "error_code" not in columns:
+            connection.execute("ALTER TABLE etl_symbols ADD COLUMN error_code TEXT")
         existing = connection.execute("SELECT symbol_order FROM etl_runs WHERE run_id=?", (run_id,)).fetchone()
         if existing is not None:
             if json.loads(existing[0]) != symbols:
@@ -79,8 +85,11 @@ def prepare_run(connection: sqlite3.Connection, run_id: str, symbols: list[str])
 
 
 def snapshot(connection: sqlite3.Connection, run_id: str) -> RunState:
+    # Status can inspect a checkpoint written by the previous version without migrating it.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(etl_symbols)")}
+    error_column = "error_code" if "error_code" in columns else "NULL"
     rows = connection.execute(
-        """SELECT symbol, status, attempts, inserted, replayed, conflicts, error_type, updated_at
+        f"""SELECT symbol, status, attempts, inserted, replayed, conflicts, error_type, updated_at, {error_column}
            FROM etl_symbols WHERE run_id=? ORDER BY position""",
         (run_id,),
     ).fetchall()
@@ -104,16 +113,16 @@ def inspect_run(root: Path, run_id: str) -> RunState:
 
 def mark_finished(
     connection: sqlite3.Connection, run_id: str, symbol: str,
-    result: LoadResult | None, error_type: str | None,
+    result: LoadResult | None, error_type: str | None, error_code: str | None = None,
 ) -> None:
     status = "failed" if result is None else "completed"
     counts = (0, 0, 0) if result is None else (result.inserted, result.replayed, result.conflicts)
     with connection:
         connection.execute(
             """UPDATE etl_symbols
-               SET status=?, inserted=?, replayed=?, conflicts=?, error_type=?, updated_at=CURRENT_TIMESTAMP
+               SET status=?, inserted=?, replayed=?, conflicts=?, error_type=?, error_code=?, updated_at=CURRENT_TIMESTAMP
                WHERE run_id=? AND symbol=?""",
-            (status, *counts, error_type, run_id, symbol),
+            (status, *counts, error_type, error_code, run_id, symbol),
         )
 
 
@@ -145,19 +154,21 @@ def run_batch(
                 with connection:
                     connection.execute(
                         """UPDATE etl_symbols SET status='running', attempts=attempts+1,
-                           error_type=NULL, updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND symbol=?""",
+                           error_type=NULL, error_code=NULL, updated_at=CURRENT_TIMESTAMP
+                           WHERE run_id=? AND symbol=?""",
                         (run_id, symbol),
                     )
                 try:
                     prices = transform_prices(fetch(symbol))
                     if prices.empty:
-                        raise ValueError("source returned no price rows")
+                        raise DataQualityError("empty_prices", "source returned no price rows")
                     result = persist_prices(prices, symbol, str(root))
                 except Exception as error:
                     # Provider error text can include URLs containing API keys.
                     error_type = type(error).__name__
-                    mark_finished(connection, run_id, symbol, None, error_type)
-                    logger.warning("%s: price attempt failed (%s)", symbol, error_type)
+                    error_code = error.code if isinstance(error, DataQualityError) else None
+                    mark_finished(connection, run_id, symbol, None, error_type, error_code)
+                    logger.warning("%s: price attempt failed (%s)", symbol, error_code or error_type)
                 else:
                     # An interruption before this marker safely replays the ledger and export.
                     mark_finished(connection, run_id, symbol, result, None)

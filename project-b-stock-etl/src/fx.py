@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import sqlite3
 import urllib.error
 import urllib.parse
@@ -9,6 +11,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional, Tuple
+
+from src.quality import DataQualityError
 
 
 FRANKFURTER_BASE_URL = "https://api.frankfurter.dev/v1/latest"
@@ -79,6 +83,15 @@ def fetch_fx_rate(base: str = "USD", quote: str = "THB") -> FxRate:
 
 def upsert_fx_rate(db_path: str, fx: FxRate) -> None:
     """Upsert a single FX rate into SQLite (idempotent by PK)."""
+    # Validate before the upsert so a bad provider reply cannot replace a good rate.
+    try:
+        valid_date = date.fromisoformat(fx.rate_date).isoformat() == fx.rate_date
+        rate = float(fx.rate)
+        valid_pair = all(re.fullmatch(r"[A-Z]{3}", currency) for currency in (fx.base, fx.quote))
+    except (TypeError, ValueError, OverflowError) as error:
+        raise DataQualityError("invalid_fx", "FX requires an ISO date, currency codes, and a positive rate") from error
+    if not valid_date or not valid_pair or isinstance(fx.rate, bool) or not math.isfinite(rate) or rate <= 0:
+        raise DataQualityError("invalid_fx", "FX requires an ISO date, currency codes, and a positive rate")
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db_path)
     try:
@@ -106,7 +119,7 @@ def upsert_fx_rate(db_path: str, fx: FxRate) -> None:
               source = excluded.source,
               fetched_at = excluded.fetched_at;
             """,
-            (fx.rate_date, fx.base, fx.quote, fx.rate, fx.source, fx.fetched_at),
+            (fx.rate_date, fx.base, fx.quote, rate, fx.source, fx.fetched_at),
         )
         con.commit()
     finally:

@@ -84,6 +84,34 @@ class BatchCheckpointTests(unittest.TestCase):
             inspect_run(self.root, "unknown")
         self.assertFalse((self.root / DB_NAME).exists())
 
+    def test_quality_failure_keeps_previous_ledger_and_export(self):
+        run_batch(["A"], "good", self.root, lambda _: fixture_prices())
+        export = self.root / "processed/prices_A.csv"
+        previous = export.read_bytes()
+        valid = fixture_prices().assign(date="2025-01-04")
+        invalid = fixture_prices().assign(date="2025-01-05", close=107)
+        outcome = run_batch(["A"], "bad", self.root,
+                            lambda _: pd.concat([valid, invalid], ignore_index=True))
+        record = inspect_run(self.root, "bad").symbols[0]
+        self.assertFalse(outcome.complete)
+        self.assertEqual((record.status, record.error_code), ("failed", "inconsistent_ohlc"))
+        self.assertEqual(export.read_bytes(), previous)
+        with closing(sqlite3.connect(self.root / DB_NAME)) as connection:
+            self.assertEqual(connection.execute("SELECT date, close FROM prices").fetchall(),
+                             [("2025-01-03", 105)])
+
+    def test_legacy_checkpoints_can_be_inspected_and_resumed(self):
+        old = run_batch(["A"], "old", self.root, lambda _: pd.DataFrame())
+        self.assertFalse(old.complete)
+        with closing(sqlite3.connect(self.root / DB_NAME)) as connection:
+            connection.execute("ALTER TABLE etl_symbols DROP COLUMN error_code")
+        restored = inspect_run(self.root, "old").symbols[0]
+        self.assertIsNone(restored.error_code)
+        self.assertEqual(restored.attempts, 1)
+        resumed = run_batch(["A"], "old", self.root, lambda _: fixture_prices())
+        self.assertTrue(resumed.complete)
+        self.assertEqual(resumed.symbols[0].attempts, 2)
+
     def test_concurrent_writer_is_blocked_before_provider_call(self):
         with closing(sqlite3.connect(self.root / LOCK_NAME)) as lock:
             lock.execute("BEGIN IMMEDIATE")

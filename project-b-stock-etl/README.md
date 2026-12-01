@@ -1,5 +1,7 @@
 # Market Data ETL
 
+[![Market Data ETL checks](https://github.com/Jhonathanparan/ai-data-path/actions/workflows/market-data-etl.yml/badge.svg)](https://github.com/Jhonathanparan/ai-data-path/actions/workflows/market-data-etl.yml)
+
 Load daily equity prices and FX rates into SQLite and generate a report. The pipeline distinguishes an identical retry from a provider changing a price it already supplied. It keeps the original observation, stores the discrepancy for review, and exports the accepted value.
 
 ## Run the offline demo
@@ -41,6 +43,12 @@ python -m src.pipeline --run-id morning-batch
 Use the ID printed by your original run and the same configured symbol order to resume it. The status command reads the checkpoint without contacting a provider. A symbol left in `running` shows that its last attempt started and never recorded a result. Stock ingestion exits nonzero if any symbol remains unfinished.
 
 FX uses an upsert keyed by date and currency pair. It can refresh independently of the stock-price policy. The [tests](tests/test_load.py) cover replay, conflicting corrections, concurrent writers, rollback, the older schema, CSV recovery, and first-time FX setup.
+
+## Reject invalid source data
+
+The [data contract](src/quality.py) checks the entire symbol batch before opening the price write transaction. It requires daily dates, positive finite OHLC prices, open and close within the reported low and high, and whole nonnegative volume. A rejected row leaves both the ledger and the previous CSV intact. The run status records an error code such as `inconsistent_ohlc` alongside the failed symbol. FX writes also require a valid date, currency pair, and positive finite rate.
+
+GitHub Actions runs the offline tests and both demos on Python 3.11 and 3.14. Tests cover invalid source data, recovery after process exit, and previous checkpoint formats.
 
 ## Run against live providers
 
